@@ -2,20 +2,16 @@ import yfinance as yf
 import pandas as pd
 from datetime import datetime, timedelta
 import json
-import time
 import os
 
 # -----------------------------
-# Config
+# Config (Railway safe)
 # -----------------------------
 CURRENCY_PAIR = "EURUSD=X"
 TIMEFRAMES = ["1M", "3M", "5M", "15M", "30M", "1H"]
-MAX_HISTORY = 500       # max entries per timeframe
-CACHE_SECONDS = 60      # update interval
+MAX_HISTORY = 300              # keep file small
 JSON_FILE = "forecast.json"
 
-# -----------------------------
-# Fetch recent Forex data
 # -----------------------------
 def fetch_forex():
     df = yf.download(
@@ -27,31 +23,27 @@ def fetch_forex():
     return df
 
 # -----------------------------
-# Add macro/news features
-# -----------------------------
 def add_features(df):
-    df['Macro_Score'] = df['Close'].pct_change().rolling(3).mean().fillna(0)
-    df['News_Sentiment'] = 0.1  # placeholder
+    df["Macro_Score"] = df["Close"].pct_change().rolling(3).mean().fillna(0)
+    df["News_Sentiment"] = 0.1  # placeholder
     return df
 
 # -----------------------------
-# Resample for each timeframe
-# -----------------------------
 def resample_forex(df, timeframe):
-    tf_map = {"1M": "1T", "3M": "3T", "5M": "5T", "15M": "15T", "30M": "30T", "1H": "1H"}
-    pd_tf = tf_map[timeframe]
-    df_resampled = df.resample(pd_tf, on='Date').agg({
-        'Open': 'first',
-        'High': 'max',
-        'Low': 'min',
-        'Close': 'last',
-        'Volume': 'sum'
+    tf_map = {
+        "1M": "1T", "3M": "3T", "5M": "5T",
+        "15M": "15T", "30M": "30T", "1H": "1H"
+    }
+    df_resampled = df.resample(tf_map[timeframe], on="Date").agg({
+        "Open": "first",
+        "High": "max",
+        "Low": "min",
+        "Close": "last",
+        "Volume": "sum"
     })
-    df_resampled['Return'] = df_resampled['Close'].pct_change()
+    df_resampled["Return"] = df_resampled["Close"].pct_change()
     return df_resampled.reset_index()
 
-# -----------------------------
-# Signal + confidence meter
 # -----------------------------
 def confidence_meter(signal, macro, last_return, sentiment):
     confidence = 0
@@ -65,8 +57,6 @@ def confidence_meter(signal, macro, last_return, sentiment):
     return confidence, meter
 
 # -----------------------------
-# Load existing history
-# -----------------------------
 def load_history():
     if os.path.exists(JSON_FILE):
         try:
@@ -74,55 +64,49 @@ def load_history():
                 return json.load(f)
         except:
             return {tf: [] for tf in TIMEFRAMES}
-    else:
-        return {tf: [] for tf in TIMEFRAMES}
+    return {tf: [] for tf in TIMEFRAMES}
 
 # -----------------------------
-# Save history to JSON
-# -----------------------------
-def save_history(forecast_data):
+def save_history(data):
     with open(JSON_FILE, "w") as f:
-        json.dump(forecast_data, f, indent=4)
+        json.dump(data, f, indent=2)
 
-# -----------------------------
-# Generate forecast
 # -----------------------------
 def generate_forecast():
     df = fetch_forex()
     df = add_features(df)
-    df['Date'] = pd.to_datetime(df['Datetime'] if 'Datetime' in df.columns else df['Date'])
+    df["Date"] = pd.to_datetime(df["Datetime"] if "Datetime" in df else df["Date"])
 
-    forecast_data = load_history()
+    history = load_history()
 
     for tf in TIMEFRAMES:
         df_tf = resample_forex(df, tf)
-        signals = []
-        for i in range(1, len(df_tf)):
-            macro = df_tf['Macro_Score'].iloc[i]
-            last_return = df_tf['Return'].iloc[i-1]
-            sentiment = df_tf['News_Sentiment'].iloc[i]
-            signal = "Buy" if df_tf['Return'].iloc[i] > 0 else "Sell"
-            confidence, meter = confidence_meter(signal, macro, last_return, sentiment)
-            signals.append({
-                "Date": df_tf['Date'].iloc[i].strftime("%Y-%m-%d %H:%M"),
-                "Close": float(df_tf['Close'].iloc[i]),
-                "Signal": signal,
-                "Confidence": confidence,
-                "Meter": meter
-            })
-        # Append new signals to history
-        forecast_data[tf].extend(signals)
-        # Trim oldest if exceeds MAX_HISTORY
-        if len(forecast_data[tf]) > MAX_HISTORY:
-            forecast_data[tf] = forecast_data[tf][-MAX_HISTORY:]
+        if len(df_tf) < 2:
+            continue
 
-    save_history(forecast_data)
-    print(f"{datetime.now()} - forecast.json updated (history stored).")
+        i = len(df_tf) - 1
+        macro = df_tf["Macro_Score"].iloc[i]
+        last_return = df_tf["Return"].iloc[i - 1]
+        sentiment = df_tf["News_Sentiment"].iloc[i]
 
-# -----------------------------
-# Run continuously
+        signal = "Buy" if df_tf["Return"].iloc[i] > 0 else "Sell"
+        confidence, meter = confidence_meter(signal, macro, last_return, sentiment)
+
+        entry = {
+            "Date": df_tf["Date"].iloc[i].strftime("%Y-%m-%d %H:%M"),
+            "Close": float(df_tf["Close"].iloc[i]),
+            "Signal": signal,
+            "Confidence": confidence,
+            "Meter": meter
+        }
+
+        history[tf].append(entry)
+        if len(history[tf]) > MAX_HISTORY:
+            history[tf] = history[tf][-MAX_HISTORY:]
+
+    save_history(history)
+    print("forecast.json updated")
+
 # -----------------------------
 if __name__ == "__main__":
-    while True:
-        generate_forecast()
-        time.sleep(CACHE_SECONDS)
+    generate_forecast()
